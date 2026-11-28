@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+frontend/dist/
+.vite/
+
+# Environment
+.env
+.env.local
+
+# Database & runtime uploads
+backend/data/*.db
+backend/static/uploads/*
+!backend/static/uploads/.gitkeep
+
+# Large raw datasets (keep processed CSV and sample gallery)
+data/raw/
+models/*.pt
+/data
+README.md
+/scripts/data_pipeline
