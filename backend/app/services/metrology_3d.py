@@ -16,7 +16,7 @@ Implements:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List
+from typing import List, Tuple
 
 import numpy as np
 from scipy.interpolate import griddata
@@ -112,7 +112,6 @@ def ransac_ground_plane_alignment(
     rng = np.random.default_rng(42)
     best_inliers_count = -1
     best_normal = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    best_d = 0.0
 
     candidate_count = ground_candidates.shape[0]
     for _ in range(num_iterations):
@@ -135,7 +134,6 @@ def ransac_ground_plane_alignment(
         if inliers_count > best_inliers_count:
             best_inliers_count = inliers_count
             best_normal = normal
-            best_d = d_val
 
     # Rodrigues' rotation formula to align best_normal ->target_up = [0, 0, 1]
     target_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)

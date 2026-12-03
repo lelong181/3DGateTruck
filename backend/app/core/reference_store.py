@@ -130,17 +130,6 @@ def get_axle_spec_by_count(axle_count: int) -> VehicleAxleSpec:
     return VEHICLE_AXLE_REFERENCE_STORE[key]
 
 
-def get_axle_spec_by_key(axle_key: str) -> VehicleAxleSpec:
-    """Resolve a vehicle specification from string key like '3-axle' or '3'."""
-    normalized = axle_key.strip().lower()
-    if normalized in VEHICLE_AXLE_REFERENCE_STORE:
-        return VEHICLE_AXLE_REFERENCE_STORE[normalized]
-    digits = "".join(ch for ch in normalized if ch.isdigit())
-    if digits:
-        return get_axle_spec_by_count(int(digits))
-    return VEHICLE_AXLE_REFERENCE_STORE["3-axle"]
-
-
 def list_all_materials() -> List[MaterialSpec]:
     return list(MATERIAL_REFERENCE_STORE.values())
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -45,6 +45,24 @@ from app.models.schemas import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 FINE_TUNED_CLS_WEIGHTS = PROJECT_ROOT / "models" / "material_cls_best.pt"
+_CACHED_CLS_MODEL: Optional[object] = None
+_CLS_MODEL_LOAD_ATTEMPTED: bool = False
+
+# Map raw Roboflow/Ukrainian quarry class aliases if a model was trained without renaming folders
+RAW_MATERIAL_ALIAS_MAP: Dict[str, str] = {
+    "vidsiv": "dry_yellow_sand",
+    "sandy": "dry_yellow_sand",
+    "sandy terrain": "dry_yellow_sand",
+    "marshy": "wet_sand",
+    "marshy terrain": "wet_sand",
+    "schebin": "crushed_stone",
+    "rocky": "crushed_stone",
+    "rocky terrain": "crushed_stone",
+    "0_40": "graded_gravel",
+    "grassy": "graded_gravel",
+    "grass terrain": "graded_gravel",
+    "coal": "anthracite_coal",
+}
 
 
 @dataclass
@@ -53,6 +71,20 @@ class WeightValidationResult:
     weight: PayloadWeightResponse
     compliance: ComplianceValidationResponse
     erp_grn_receipt: ErpGrnPayload
+
+
+def _get_cached_material_cls_model() -> Optional[object]:
+    global _CACHED_CLS_MODEL, _CLS_MODEL_LOAD_ATTEMPTED
+    if not _CLS_MODEL_LOAD_ATTEMPTED:
+        _CLS_MODEL_LOAD_ATTEMPTED = True
+        if FINE_TUNED_CLS_WEIGHTS.exists():
+            try:
+                from ultralytics import YOLO  # type: ignore
+
+                _CACHED_CLS_MODEL = YOLO(str(FINE_TUNED_CLS_WEIGHTS))
+            except Exception:
+                _CACHED_CLS_MODEL = None
+    return _CACHED_CLS_MODEL
 
 
 def classify_cargo_surface_probabilities(
@@ -66,26 +98,31 @@ def classify_cargo_surface_probabilities(
     - `crushed_stone`
     - `graded_gravel`
     - `anthracite_coal`
-    Uses `models/material_cls_best.pt` if available, combined with multi-channel
-    color-saturation-luminance-granularity distance scoring.
+    Automatically uses Kaggle-trained `models/material_cls_best.pt` (cached in memory)
+    when available, otherwise falls back to calibrated real-photo spectral/texture features.
     """
-    # 1. Try fine-tuned YOLO11-cls checkpoint if present
-    if FINE_TUNED_CLS_WEIGHTS.exists():
+    # 1. Try fine-tuned YOLO11-cls checkpoint if present in models/material_cls_best.pt
+    cls_model = _get_cached_material_cls_model()
+    if cls_model is not None:
         try:
-            from ultralytics import YOLO  # type: ignore
-
-            model = YOLO(str(FINE_TUNED_CLS_WEIGHTS))
-            res = model.predict(cargo_crop_bgr, imgsz=224, verbose=False)
+            res = cls_model.predict(cargo_crop_bgr, imgsz=224, verbose=False)  # type: ignore
             if res and res[0].probs is not None:
                 names = res[0].names
                 probs_tensor = res[0].probs.data.cpu().numpy()
-                yolo_probs: Dict[str, float] = {}
+                yolo_probs: Dict[str, float] = {k: 0.0 for k in MATERIAL_REFERENCE_STORE}
+                matched_mass = 0.0
                 for idx, prob_val in enumerate(probs_tensor):
-                    cls_name = names.get(idx, "")
-                    if cls_name in MATERIAL_REFERENCE_STORE:
-                        yolo_probs[cls_name] = float(prob_val)
-                if len(yolo_probs) == len(MATERIAL_REFERENCE_STORE):
-                    return yolo_probs
+                    raw_name = str(names.get(idx, "")).strip()
+                    canonical = (
+                        raw_name
+                        if raw_name in MATERIAL_REFERENCE_STORE
+                        else RAW_MATERIAL_ALIAS_MAP.get(raw_name.lower(), "")
+                    )
+                    if canonical in yolo_probs:
+                        yolo_probs[canonical] += float(prob_val)
+                        matched_mass += float(prob_val)
+                if matched_mass > 0.05:
+                    return {k: round(v / matched_mass, 4) for k, v in yolo_probs.items()}
         except Exception:
             pass
 
@@ -104,13 +141,14 @@ def classify_cargo_surface_probabilities(
     gray = cv2.cvtColor(core, cv2.COLOR_BGR2GRAY).astype(np.float32)
     laplacian_std = float(np.std(cv2.Laplacian(gray, cv2.CV_32F)))
 
-    # Reference centroids: (B, G, R, Saturation, Value, LaplacianRoughness)
+    # Reference centroids calibrated from REAL bulk material surface photographs:
+    # (B, G, R, Saturation, Value, LaplacianRoughness)
     prototypes: Dict[str, Tuple[float, float, float, float, float, float]] = {
-        "dry_yellow_sand": (105.0, 188.0, 226.0, 136.0, 224.0, 18.0),
-        "wet_sand": (72.0, 118.0, 152.0, 132.0, 152.0, 20.0),
-        "crushed_stone": (142.0, 146.0, 150.0, 18.0, 150.0, 34.0),
-        "graded_gravel": (124.0, 145.0, 162.0, 62.0, 162.0, 28.0),
-        "anthracite_coal": (48.0, 50.0, 54.0, 24.0, 54.0, 26.0),
+        "dry_yellow_sand": (84.0, 119.0, 136.7, 99.8, 136.7, 4.2),
+        "wet_sand": (98.7, 101.5, 102.4, 16.0, 103.3, 78.8),
+        "crushed_stone": (124.1, 120.4, 120.6, 14.8, 125.3, 46.8),
+        "graded_gravel": (151.7, 192.9, 209.9, 76.3, 209.9, 87.9),
+        "anthracite_coal": (95.0, 65.9, 55.9, 114.0, 95.0, 66.4),
     }
 
     logits: Dict[str, float] = {}
@@ -186,15 +224,23 @@ def evaluate_weight_and_compliance(
         nominal_bulk_density_t_m3=top_spec.bulk_density_t_m3,
         probability_weighted_density_t_m3=rho_hat,
         compaction_factor=compaction,
-        Effective_density_t_m3=effective_density,
+        effective_density_t_m3=effective_density,
         class_probabilities=class_prob_list,
     )
 
-    # Compute Net Payload (M_net) and Gross Vehicle Weight (M_gross)
+    # Compute Net Mass (M_net in tons & kg), Gross Mass (M_gross), and Gravitational Weight Force (P = M * g in kN)
+    gravity_m_s2 = 9.81
     v_net = cargo_volume.net_volume_m3
     m_net = round(v_net * rho_hat * compaction, 2)
+    m_net_kg = round(m_net * 1000.0, 1)
     m_tare = axle_spec.tare_weight_tons
     m_gross = round(m_net + m_tare, 2)
+    m_gross_kg = round(m_gross * 1000.0, 1)
+
+    p_net_kn = round(m_net * gravity_m_s2, 2)
+    p_gross_kn = round(m_gross * gravity_m_s2, 2)
+    mean_axle_tons = round(m_gross / max(axle_spec.axle_count, 1), 2)
+    mean_axle_kn = round(p_gross_kn / max(axle_spec.axle_count, 1), 2)
     legal_gvw = axle_spec.legal_gvw_tons
 
     overload_tons = round(max(0.0, m_gross - legal_gvw), 2)
@@ -205,7 +251,13 @@ def evaluate_weight_and_compliance(
         axle_count=axle_spec.axle_count,
         tare_weight_tons=m_tare,
         net_payload_tons=m_net,
+        net_payload_kg=m_net_kg,
         gross_vehicle_weight_tons=m_gross,
+        gross_vehicle_weight_kg=m_gross_kg,
+        net_weight_force_kn=p_net_kn,
+        gross_weight_force_kn=p_gross_kn,
+        mean_axle_load_tons=mean_axle_tons,
+        mean_axle_load_kn=mean_axle_kn,
         legal_gvw_limit_tons=legal_gvw,
         overload_tons=overload_tons,
         overload_percentage=overload_pct,
@@ -308,8 +360,12 @@ def evaluate_weight_and_compliance(
         net_volume_m3=v_net,
         effective_density_t_m3=effective_density,
         net_weight_tons=m_net,
+        net_weight_kg=m_net_kg,
+        net_weight_force_kn=p_net_kn,
         tare_weight_tons=m_tare,
         gross_weight_tons=m_gross,
+        gross_weight_force_kn=p_gross_kn,
+        mean_axle_load_tons=mean_axle_tons,
         legal_gvw_limit_tons=legal_gvw,
         vehicle_dimensions_m={
             "length_m": dimensions.length_m,

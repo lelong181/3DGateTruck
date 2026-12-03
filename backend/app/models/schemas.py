@@ -1,5 +1,7 @@
 """
 Pydantic v2 Data Models & API Schemas for 3D Gate Truck Inspection System.
+Supports both Video Gate Streams (primary input) and Static Image / 3D LiDAR inputs,
+reporting Volume (m³), Mass (metric tons & kg), and Gravitational Weight Force (kN).
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ class MaterialAnalysisResponse(BaseModel):
     nominal_bulk_density_t_m3: float
     probability_weighted_density_t_m3: float
     compaction_factor: float
-    Effective_density_t_m3: float
+    effective_density_t_m3: float
     class_probabilities: List[MaterialClassificationItem]
 
 
@@ -55,8 +57,14 @@ class PayloadWeightResponse(BaseModel):
     axle_type: str
     axle_count: int
     tare_weight_tons: float
-    net_payload_tons: float
-    gross_vehicle_weight_tons: float
+    net_payload_tons: float = Field(..., description="Net Cargo Mass M_net in metric tons")
+    net_payload_kg: float = Field(..., description="Net Cargo Mass M_net in kilograms")
+    gross_vehicle_weight_tons: float = Field(..., description="Gross Vehicle Mass M_gross in metric tons")
+    gross_vehicle_weight_kg: float = Field(..., description="Gross Vehicle Mass M_gross in kilograms")
+    net_weight_force_kn: float = Field(..., description="Net Cargo Gravitational Weight P_net = M_net * 9.81 (kN)")
+    gross_weight_force_kn: float = Field(..., description="Gross Vehicle Gravitational Weight P_gross = M_gross * 9.81 (kN)")
+    mean_axle_load_tons: float = Field(..., description="Average Mass Load per Axle (tons/axle)")
+    mean_axle_load_kn: float = Field(..., description="Average Weight Force per Axle (kN/axle)")
     legal_gvw_limit_tons: float
     overload_tons: float
     overload_percentage: float
@@ -99,6 +107,37 @@ class DemHeatmapData(BaseModel):
     max_z: float
 
 
+class VideoTrackedFrameItem(BaseModel):
+    frame_index: int
+    timestamp_sec: float
+    thumbnail_base64: str
+    truck_bbox_px: List[int]
+    est_volume_m3: float
+    est_net_mass_tons: float
+    est_gross_mass_tons: float
+    est_gross_weight_kn: float
+    gate_zone_score: float
+    is_best_keyframe: bool
+
+
+class VideoInspectionTelemetry(BaseModel):
+    video_filename: str
+    source_video_url: Optional[str] = None
+    annotated_video_url: Optional[str] = None
+    fps: float
+    total_frames: int
+    duration_sec: float
+    frame_width: int
+    frame_height: int
+    frames_analyzed: int
+    best_frame_index: int
+    best_timestamp_sec: float
+    estimated_speed_kmh: float
+    volume_std_m3: float
+    mass_std_tons: float
+    tracked_frames: List[VideoTrackedFrameItem]
+
+
 class ErpGrnPayload(BaseModel):
     document_type: str
     grn_number: str
@@ -112,8 +151,12 @@ class ErpGrnPayload(BaseModel):
     net_volume_m3: float
     effective_density_t_m3: float
     net_weight_tons: float
+    net_weight_kg: float
+    net_weight_force_kn: float
     tare_weight_tons: float
     gross_weight_tons: float
+    gross_weight_force_kn: float
+    mean_axle_load_tons: float
     legal_gvw_limit_tons: float
     vehicle_dimensions_m: Dict[str, float]
     axle_configuration: str
@@ -142,6 +185,7 @@ class InspectionFullResponse(BaseModel):
     timestamp_iso: str
     sample_id: Optional[str] = None
     plate_number: str
+    input_mode: str = Field(default="image", description="'video' or 'image'")
     depth_source: str
     annotated_image_base64: str
     cargo_crop_base64: str
@@ -154,6 +198,7 @@ class InspectionFullResponse(BaseModel):
     dem_heatmap: DemHeatmapData
     erp_grn_receipt: ErpGrnPayload
     ground_truth: Optional[GroundTruthComparison] = None
+    video_telemetry: Optional[VideoInspectionTelemetry] = None
     processing_time_ms: float
 
 
@@ -176,6 +221,23 @@ class SampleTruckItem(BaseModel):
     gt_gross_weight_tons: float
     bed_floor_height_m: float
     expected_status: str
+
+
+class VideoSampleItem(BaseModel):
+    sample_id: str
+    title: str
+    plate_number: str
+    axle_count: int
+    axle_type: str
+    material_type: str
+    material_display_name: str
+    video_url: str
+    thumbnail_url: str
+    duration_sec: float
+    fps: float
+    frame_width: int
+    frame_height: int
+    description: str
 
 
 class InspectionHistoryRow(BaseModel):

@@ -16,7 +16,6 @@ Supports two modes:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional, Tuple
 
 import cv2
@@ -118,41 +117,58 @@ def project_16bit_depth_png(
     return np.column_stack([x_vals, y_vals, z_vals])
 
 
+_CACHED_DEPTH_PIPELINE: Optional[Tuple[object, object]] = None
+_DEPTH_MODEL_CHECKED: bool = False
+
+
 def estimate_monocular_depth_map(image_bgr: np.ndarray) -> Tuple[np.ndarray, str]:
     """
-    Estimate relative normalized depth map in [0, 1] from a 2D RGB truck image.
-    Attempts local HuggingFace Depth-Anything-V2-Small if cached locally,
-    otherwise computes a deterministic multi-scale structural depth map from
-    luminance shading, vertical perspective gradient, and bilateral surface relief.
+    Estimate relative normalized depth map in [0, 1] from a 2D RGB truck image or video frame.
+    Caches local HuggingFace Depth-Anything-V2-Small check once at module load so multi-frame
+    video inspection runs at real-time speed without repeated cold-import overhead.
     """
-    try:
-        from transformers import AutoImageProcessor, AutoModelForDepthEstimation  # type: ignore
-        import torch
-        from PIL import Image
+    global _CACHED_DEPTH_PIPELINE, _DEPTH_MODEL_CHECKED
 
-        model_id = "depth-anything/Depth-Anything-V2-Small-hf"
-        processor = AutoImageProcessor.from_pretrained(model_id, local_files_only=True)
-        model = AutoModelForDepthEstimation.from_pretrained(model_id, local_files_only=True)
-        pil_img = Image.fromarray(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB))
-        inputs = processor(images=pil_img, return_tensors="pt")
-        with torch.no_grad():
-            outputs = model(**inputs)
-            predicted_depth = outputs.predicted_depth.squeeze().cpu().numpy()
-        d_min, d_max = float(np.min(predicted_depth)), float(np.max(predicted_depth))
-        norm_depth = (predicted_depth - d_min) / max(d_max - d_min, 1e-6)
-        resized = cv2.resize(norm_depth.astype(np.float32), (image_bgr.shape[1], image_bgr.shape[0]))
-        return resized, "Monocular AI Depth (Depth-Anything-V2-Small)"
-    except Exception:
-        # Calibrated multi-cue monocular depth map (zero network latency, deterministic)
-        gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        smoothed = cv2.bilateralFilter(gray, d=9, sigmaColor=0.15, sigmaSpace=9)
-        h, w = gray.shape
-        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-        perspective_prior = 1.0 - (yy / max(float(h), 1.0)) * 0.45
-        depth_map = 0.65 * smoothed + 0.35 * perspective_prior
-        d_min, d_max = float(np.min(depth_map)), float(np.max(depth_map))
-        norm_depth = (depth_map - d_min) / max(d_max - d_min, 1e-6)
-        return norm_depth, "Monocular AI Depth Synthesis (Depth-Anything-V2 Fallback)"
+    if not _DEPTH_MODEL_CHECKED:
+        _DEPTH_MODEL_CHECKED = True
+        try:
+            from transformers import AutoImageProcessor, AutoModelForDepthEstimation  # type: ignore
+
+            model_id = "depth-anything/Depth-Anything-V2-Small-hf"
+            processor = AutoImageProcessor.from_pretrained(model_id, local_files_only=True)
+            model = AutoModelForDepthEstimation.from_pretrained(model_id, local_files_only=True)
+            _CACHED_DEPTH_PIPELINE = (processor, model)
+        except Exception:
+            _CACHED_DEPTH_PIPELINE = None
+
+    if _CACHED_DEPTH_PIPELINE is not None:
+        try:
+            import torch
+            from PIL import Image
+
+            processor, model = _CACHED_DEPTH_PIPELINE
+            pil_img = Image.fromarray(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB))
+            inputs = processor(images=pil_img, return_tensors="pt")  # type: ignore
+            with torch.no_grad():
+                outputs = model(**inputs)  # type: ignore
+                predicted_depth = outputs.predicted_depth.squeeze().cpu().numpy()
+            d_min, d_max = float(np.min(predicted_depth)), float(np.max(predicted_depth))
+            norm_depth = (predicted_depth - d_min) / max(d_max - d_min, 1e-6)
+            resized = cv2.resize(norm_depth.astype(np.float32), (image_bgr.shape[1], image_bgr.shape[0]))
+            return resized, "Monocular AI Depth (Depth-Anything-V2-Small)"
+        except Exception:
+            pass
+
+    # Fast calibrated multi-cue monocular depth map (zero network latency, deterministic)
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    smoothed = cv2.bilateralFilter(gray, d=9, sigmaColor=0.15, sigmaSpace=9)
+    h, w = gray.shape
+    yy, _ = np.mgrid[0:h, 0:w].astype(np.float32)
+    perspective_prior = 1.0 - (yy / max(float(h), 1.0)) * 0.45
+    depth_map = 0.65 * smoothed + 0.35 * perspective_prior
+    d_min, d_max = float(np.min(depth_map)), float(np.max(depth_map))
+    norm_depth = (depth_map - d_min) / max(d_max - d_min, 1e-6)
+    return norm_depth, "Monocular AI Depth Synthesis (Depth-Anything-V2 Fallback)"
 
 
 def synthesize_metric_point_cloud_from_2d(

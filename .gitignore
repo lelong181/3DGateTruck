@@ -11,18 +11,23 @@ node_modules/
 frontend/dist/
 .vite/
 
-# Environment
+# Environment & Secrets
 .env
 .env.local
 
-# Database & runtime uploads
-backend/data/*.db
-backend/static/uploads/*
-!backend/static/uploads/.gitkeep
-
-# Large raw datasets (keep processed CSV and sample gallery)
-data/raw/
-models/*.pt
-/data
+# Prompt, Spec & Documentation helper files
+SPEC.md
+*.prompt.md
 README.md
+
+# Database, runtime uploads & generated annotated videos
+backend/data/*.db
+backend/static/uploads/
+backend/static/annotated_videos/
+backend/static/uploaded_videos/
+
+# Datasets, training scripts & model weights
+/data
 /scripts/data_pipeline
+models/*.pt
+models/runs/

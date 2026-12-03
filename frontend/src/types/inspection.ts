@@ -37,7 +37,7 @@ export interface MaterialAnalysis {
     nominal_bulk_density_t_m3: number;
     probability_weighted_density_t_m3: number;
     compaction_factor: number;
-    Effective_density_t_m3: number;
+    effective_density_t_m3: number;
     class_probabilities: MaterialClassificationItem[];
 }
 
@@ -46,7 +46,13 @@ export interface PayloadWeight {
     axle_count: number;
     tare_weight_tons: number;
     net_payload_tons: number;
+    net_payload_kg: number;
     gross_vehicle_weight_tons: number;
+    gross_vehicle_weight_kg: number;
+    net_weight_force_kn: number;
+    gross_weight_force_kn: number;
+    mean_axle_load_tons: number;
+    mean_axle_load_kn: number;
     legal_gvw_limit_tons: number;
     overload_tons: number;
     overload_percentage: number;
@@ -89,6 +95,37 @@ export interface DemHeatmapData {
     max_z: number;
 }
 
+export interface VideoTrackedFrameItem {
+    frame_index: number;
+    timestamp_sec: number;
+    thumbnail_base64: string;
+    truck_bbox_px: number[];
+    est_volume_m3: number;
+    est_net_mass_tons: number;
+    est_gross_mass_tons: number;
+    est_gross_weight_kn: number;
+    gate_zone_score: number;
+    is_best_keyframe: boolean;
+}
+
+export interface VideoInspectionTelemetry {
+    video_filename: string;
+    source_video_url: string | null;
+    annotated_video_url: string | null;
+    fps: number;
+    total_frames: number;
+    duration_sec: number;
+    frame_width: number;
+    frame_height: number;
+    frames_analyzed: number;
+    best_frame_index: number;
+    best_timestamp_sec: number;
+    estimated_speed_kmh: number;
+    volume_std_m3: number;
+    mass_std_tons: number;
+    tracked_frames: VideoTrackedFrameItem[];
+}
+
 export interface ErpGrnPayload {
     document_type: string;
     grn_number: string;
@@ -102,8 +139,12 @@ export interface ErpGrnPayload {
     net_volume_m3: number;
     effective_density_t_m3: number;
     net_weight_tons: number;
+    net_weight_kg: number;
+    net_weight_force_kn: number;
     tare_weight_tons: number;
     gross_weight_tons: number;
+    gross_weight_force_kn: number;
+    mean_axle_load_tons: number;
     legal_gvw_limit_tons: number;
     vehicle_dimensions_m: Record<string, number>;
     axle_configuration: string;
@@ -132,6 +173,7 @@ export interface InspectionFullResponse {
     timestamp_iso: string;
     sample_id: string | null;
     plate_number: string;
+    input_mode: "video" | "image";
     depth_source: string;
     annotated_image_base64: string;
     cargo_crop_base64: string;
@@ -144,6 +186,7 @@ export interface InspectionFullResponse {
     dem_heatmap: DemHeatmapData;
     erp_grn_receipt: ErpGrnPayload;
     ground_truth: GroundTruthComparison | null;
+    video_telemetry: VideoInspectionTelemetry | null;
     processing_time_ms: number;
 }
 
@@ -166,6 +209,23 @@ export interface SampleTruckItem {
     gt_gross_weight_tons: number;
     bed_floor_height_m: number;
     expected_status: "PASS_AUTO_GRN" | "FLAGGED_HOLD";
+}
+
+export interface VideoSampleItem {
+    sample_id: string;
+    title: string;
+    plate_number: string;
+    axle_count: number;
+    axle_type: string;
+    material_type: string;
+    material_display_name: string;
+    video_url: string;
+    thumbnail_url: string;
+    duration_sec: number;
+    fps: number;
+    frame_width: number;
+    frame_height: number;
+    description: string;
 }
 
 export interface InspectionHistoryRow {

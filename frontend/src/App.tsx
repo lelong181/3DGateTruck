@@ -11,7 +11,9 @@ import {
     fetchInspectionHistory,
     fetchReferenceStores,
     fetchSampleTrucks,
-    runTruckInspection
+    fetchVideoSamples,
+    runTruckInspection,
+    runVideoGateInspection
 } from "./api/inspectionApi";
 import { HistoryBenchmarkView } from "./components/HistoryBenchmarkView";
 import { LiveInspectionWorkspace } from "./components/LiveInspectionWorkspace";
@@ -20,7 +22,8 @@ import {
     HistoryListResponse,
     InspectionFullResponse,
     ReferenceStoresResponse,
-    SampleTruckItem
+    SampleTruckItem,
+    VideoSampleItem
 } from "./types/inspection";
 
 type ActiveTab = "live_gate" | "history_benchmark" | "reference_specs";
@@ -28,6 +31,7 @@ type ActiveTab = "live_gate" | "history_benchmark" | "reference_specs";
 export const App: React.FC = () => {
     const [activeTab, setActiveTab] = useState<ActiveTab>("live_gate");
     const [samples, setSamples] = useState<SampleTruckItem[]>([]);
+    const [videoSamples, setVideoSamples] = useState<VideoSampleItem[]>([]);
     const [currentResult, setCurrentResult] = useState<InspectionFullResponse | null>(null);
     const [historyData, setHistoryData] = useState<HistoryListResponse | null>(null);
     const [referenceStores, setReferenceStores] = useState<ReferenceStoresResponse | null>(null);
@@ -46,16 +50,27 @@ export const App: React.FC = () => {
         const bootstrapDashboard = async () => {
             setIsLoadingBoot(true);
             try {
-                const [loadedSamples, loadedHistory, loadedStores] = await Promise.all([
+                const [loadedSamples, loadedVideos, loadedHistory, loadedStores] = await Promise.all([
                     fetchSampleTrucks(),
+                    fetchVideoSamples(),
                     fetchInspectionHistory(100),
                     fetchReferenceStores()
                 ]);
                 setSamples(loadedSamples);
+                setVideoSamples(loadedVideos);
                 setHistoryData(loadedHistory);
                 setReferenceStores(loadedStores);
 
-                if (loadedSamples.length > 0) {
+                // Boot directly into a REAL Gate Video Inspection (VID-002 Quarry Checkpoint Truck)
+                const defaultVideo =
+                    loadedVideos.find((v) => v.sample_id === "VID-002") ?? loadedVideos[0];
+                if (defaultVideo) {
+                    const initialVideoRes = await runVideoGateInspection({
+                        videoSampleId: defaultVideo.sample_id,
+                        plateNumber: defaultVideo.plate_number
+                    });
+                    setCurrentResult(initialVideoRes);
+                } else if (loadedSamples.length > 0) {
                     const initialResult = await runTruckInspection({
                         sampleId: loadedSamples[0].sample_id,
                         plateNumber: loadedSamples[0].plate_number,
@@ -93,12 +108,12 @@ export const App: React.FC = () => {
                                     AI 3D Gate Truck Inspection System
                                 </h1>
                                 <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">
-                                    v1.0 • 2D-to-3D CV & DEM Metrology
+                                    v2.0 • Video-First 3D Metrology
                                 </span>
                             </div>
                             <p className="text-xs text-slate-400">
-                                Automated Volumetric Cargo Measurement, Material Bulk Density Classification &
-                                SAP ERP Goods Receipt Control
+                                Đo Thể Tích (m³), Khối Lượng (tấn/kg) & Trọng Lượng (kN) Vật Liệu Rời Từ
+                                Video Camera Cổng Nhà Máy
                             </p>
                         </div>
                     </div>
@@ -115,7 +130,7 @@ export const App: React.FC = () => {
                             }`}
                         >
                             <Scan className="w-4 h-4" />
-                            Live Gate Inspection Workspace
+                            Kiểm Tra Video & Cổng Live
                         </button>
 
                         <button
@@ -131,7 +146,7 @@ export const App: React.FC = () => {
                             }`}
                         >
                             <BarChart3 className="w-4 h-4" />
-                            Weighbridge Logs & Benchmark
+                            Nhật Ký Cân & Đánh Giá (MAE/MAPE)
                             {historyData && (
                                 <span className="px-1.5 py-0.2 rounded-full bg-slate-950/70 text-cyan-300 font-mono text-[10px]">
                                     {historyData.summary.total_inspections}
@@ -149,15 +164,14 @@ export const App: React.FC = () => {
                             }`}
                         >
                             <Database className="w-4 h-4" />
-                            C_mat & C_veh Reference Stores
+                            Kho Tham Chiếu C_mat & C_veh
                         </button>
                     </nav>
 
-                    {/* System Telemetry Indicator */}
                     <div className="hidden 2xl:flex items-center gap-3 text-xs font-mono text-slate-400 bg-slate-950/80 border border-slate-800 px-3 py-1.5 rounded-lg">
                         <span className="flex items-center gap-1.5 text-emerald-400">
                             <Activity className="w-3.5 h-3.5 animate-pulse" />
-                            GATE-01 ONLINE
+                            GATE-01 VIDEO LIVE
                         </span>
                         <span>|</span>
                         <span className="flex items-center gap-1 text-cyan-300">
@@ -171,13 +185,12 @@ export const App: React.FC = () => {
                 </div>
             </header>
 
-            {/* Main Content Container */}
             <main className="flex-1 max-w-[1600px] w-full mx-auto px-6 py-5">
                 {isLoadingBoot && !currentResult ? (
                     <div className="h-96 flex flex-col items-center justify-center gap-3 text-slate-400">
                         <div className="w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
                         <span className="text-xs font-mono uppercase tracking-wider">
-                            Initializing 2D-to-3D Gate Metrology Engine & Sample Gallery...
+                            Đang Khởi Tạo Pipeline Video 2D-to-3D & Phân Tích Video Cổng Mẫu...
                         </span>
                     </div>
                 ) : (
@@ -185,6 +198,7 @@ export const App: React.FC = () => {
                         {activeTab === "live_gate" && (
                             <LiveInspectionWorkspace
                                 samples={samples}
+                                videoSamples={videoSamples}
                                 currentResult={currentResult}
                                 onInspectionSuccess={handleInspectionSuccess}
                             />

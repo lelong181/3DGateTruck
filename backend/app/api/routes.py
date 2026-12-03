@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import cv2
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 
@@ -30,15 +31,49 @@ from app.models.schemas import (
     HistoryListResponse,
     InspectionFullResponse,
     SampleTruckItem,
+    VideoSampleItem,
 )
 from app.services.depth_reconstructor import reconstruct_3d_point_cloud
 from app.services.metrology_3d import run_3d_metrology_pipeline
+from app.services.video_inspector import inspect_truck_video_stream
 from app.services.vision_segmenter import segment_truck_and_cargo
 from app.services.weight_validator import evaluate_weight_and_compliance
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 BENCHMARK_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "truck_ground_truth.csv"
+VIDEO_SAMPLES_DIR = PROJECT_ROOT / "data" / "samples" / "videos"
+UPLOADED_VIDEOS_DIR = PROJECT_ROOT / "backend" / "static" / "uploaded_videos"
+
+PRELOADED_VIDEO_SPECS: Dict[str, Dict[str, object]] = {
+    "VID-001": {
+        "filename": "VID-001_coal_dump_truck.webm",
+        "title": "Overpass Gate Camera — Heavy Coal Dump Trucks Passing",
+        "plate_number": "14C-882.41",
+        "axle_count": 4,
+        "material_type": "anthracite_coal",
+        "cargo_ref_img": "data/samples/GATE-005_cargo.jpg",
+        "description": "Real elevated gate camera capturing loaded anthracite coal dump trucks crossing the haul lane.",
+    },
+    "VID-002": {
+        "filename": "VID-002_quarry_dump_truck.webm",
+        "title": "Factory Checkpoint Gate — Quarry Rock Dump Truck Crossing",
+        "plate_number": "29H-719.05",
+        "axle_count": 3,
+        "material_type": "crushed_stone",
+        "cargo_ref_img": "data/samples/GATE-002_cargo.jpg",
+        "description": "Real fixed security gatehouse camera recording a heavy crushed-stone dump truck entering the checkpoint.",
+    },
+    "VID-003": {
+        "filename": "VID-003_gravel_dump_truck.webm",
+        "title": "Quarry Loading Bay — Gravel & Sand Tipper Truck",
+        "plate_number": "37C-409.62",
+        "axle_count": 3,
+        "material_type": "graded_gravel",
+        "cargo_ref_img": "data/samples/GATE-004_cargo.jpg",
+        "description": "Real construction quarry video of a bulk gravel/sand tipper truck being loaded prior to gate dispatch.",
+    },
+}
 
 router = APIRouter(prefix="/api/v1", tags=["3D Gate Truck Inspection"])
 
@@ -82,6 +117,7 @@ def execute_inspection_pipeline(
         side_image_bytes=side_image_bytes,
         top_cargo_image_bytes=top_cargo_image_bytes,
         axle_override=axle_override,
+        sample_id=sample_meta.get("sample_id") if sample_meta else None,
     )
 
     axle_spec = get_axle_spec_by_count(seg_result.detected_axle_count)
@@ -444,6 +480,139 @@ def export_history_evaluation_csv() -> StreamingResponse:
         headers={
             "Content-Disposition": "attachment; filename=gate_inspection_thesis_benchmark.csv"
         },
+    )
+
+
+@router.get("/video-samples", response_model=List[VideoSampleItem])
+def get_video_samples() -> List[VideoSampleItem]:
+    """List preloaded REAL factory gate / haul road dump truck videos ready for 1-click testing."""
+    items: List[VideoSampleItem] = []
+    for vid_id, spec in PRELOADED_VIDEO_SPECS.items():
+        fname = str(spec["filename"])
+        vpath = VIDEO_SAMPLES_DIR / fname
+        if not vpath.exists():
+            continue
+        cap = cv2.VideoCapture(str(vpath))
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+        fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 360)
+        cap.release()
+
+        thumb_name = vpath.with_suffix(".jpg").name
+        mat_id = str(spec["material_type"])
+        mat_spec = MATERIAL_REFERENCE_STORE.get(mat_id, MATERIAL_REFERENCE_STORE["crushed_stone"])
+        axles = int(spec["axle_count"])  # type: ignore
+
+        items.append(
+            VideoSampleItem(
+                sample_id=vid_id,
+                title=str(spec["title"]),
+                plate_number=str(spec["plate_number"]),
+                axle_count=axles,
+                axle_type=f"{axles}-axle",
+                material_type=mat_id,
+                material_display_name=mat_spec.display_name,
+                video_url=f"/static/videos/{fname}",
+                thumbnail_url=f"/static/videos/{thumb_name}",
+                duration_sec=round(frames / max(fps, 1.0), 1),
+                fps=round(fps, 1),
+                frame_width=fw,
+                frame_height=fh,
+                description=str(spec["description"]),
+            )
+        )
+    return items
+
+
+@router.post("/inspect-video", response_model=InspectionFullResponse)
+async def inspect_truck_gate_video(
+    video_file: Optional[UploadFile] = File(default=None),
+    top_cargo_image: Optional[UploadFile] = File(default=None),
+    video_sample_id: Optional[str] = Form(default=None),
+    plate_number: Optional[str] = Form(default=None),
+    axle_override: Optional[int] = Form(default=None),
+    bed_floor_height: Optional[float] = Form(default=None),
+    material_override: Optional[str] = Form(default=None),
+) -> InspectionFullResponse:
+    """
+    Primary Video Gate Inspection Endpoint:
+    Accepts an uploaded gate camera video (.mp4/.webm/.avi/.mov) OR a preloaded `video_sample_id`.
+    Runs temporal background subtraction, truck crossing tracking, multi-frame 3D DEM volume
+    stabilization, material classification, mass (tons/kg) & gravitational weight (kN) measurement,
+    3-rule safety compliance, and annotated WebM video generation.
+    """
+    cargo_bytes: Optional[bytes] = None
+    if top_cargo_image is not None:
+        cargo_bytes = await top_cargo_image.read()
+
+    if video_file is not None:
+        raw_bytes = await video_file.read()
+        orig_name = video_file.filename or "gate_upload.mp4"
+        ext = Path(orig_name).suffix.lower() or ".mp4"
+        UPLOADED_VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+        saved_name = f"upload_{uuid.uuid4().hex[:8]}{ext}"
+        saved_path = UPLOADED_VIDEOS_DIR / saved_name
+        saved_path.write_bytes(raw_bytes)
+
+        eff_plate = plate_number.strip() if plate_number and plate_number.strip() else "29H-VID-01"
+        mat_hint = material_override if material_override and material_override != "auto" else None
+
+        return inspect_truck_video_stream(
+            video_path=saved_path,
+            video_filename=orig_name,
+            source_video_url=f"/static/uploaded_videos/{saved_name}",
+            top_cargo_image_bytes=cargo_bytes,
+            plate_number=eff_plate,
+            axle_override=axle_override if axle_override in (2, 3, 4, 5) else None,
+            bed_floor_height=bed_floor_height,
+            material_hint=mat_hint,
+            sample_id=None,
+        )
+
+    if video_sample_id and video_sample_id in PRELOADED_VIDEO_SPECS:
+        spec = PRELOADED_VIDEO_SPECS[video_sample_id]
+        fname = str(spec["filename"])
+        vpath = VIDEO_SAMPLES_DIR / fname
+        if not vpath.exists():
+            raise HTTPException(status_code=404, detail=f"Video sample file not found: {fname}")
+
+        if cargo_bytes is None:
+            ref_cargo = PROJECT_ROOT / str(spec["cargo_ref_img"])
+            if ref_cargo.exists():
+                cargo_bytes = ref_cargo.read_bytes()
+
+        eff_plate = (
+            plate_number.strip()
+            if plate_number and plate_number.strip()
+            else str(spec["plate_number"])
+        )
+        eff_axle = (
+            axle_override
+            if axle_override in (2, 3, 4, 5)
+            else int(spec["axle_count"])  # type: ignore
+        )
+        mat_hint = (
+            material_override
+            if material_override and material_override != "auto"
+            else str(spec["material_type"])
+        )
+
+        return inspect_truck_video_stream(
+            video_path=vpath,
+            video_filename=fname,
+            source_video_url=f"/static/videos/{fname}",
+            top_cargo_image_bytes=cargo_bytes,
+            plate_number=eff_plate,
+            axle_override=eff_axle,
+            bed_floor_height=bed_floor_height,
+            material_hint=mat_hint,
+            sample_id=video_sample_id,
+        )
+
+    raise HTTPException(
+        status_code=400,
+        detail="Please upload a gate `video_file` (.mp4/.webm/.avi/.mov) or choose a `video_sample_id`.",
     )
 
 

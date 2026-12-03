@@ -65,7 +65,17 @@ app.add_middleware(
 )
 
 SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+VIDEO_SAMPLES_DIR = SAMPLES_DIR / "videos"
+VIDEO_SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+ANNOTATED_VIDEOS_DIR = PROJECT_ROOT / "backend" / "static" / "annotated_videos"
+ANNOTATED_VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADED_VIDEOS_DIR = PROJECT_ROOT / "backend" / "static" / "uploaded_videos"
+UPLOADED_VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+
 app.mount("/static/samples", StaticFiles(directory=str(SAMPLES_DIR)), name="samples")
+app.mount("/static/videos", StaticFiles(directory=str(VIDEO_SAMPLES_DIR)), name="videos")
+app.mount("/static/annotated_videos", StaticFiles(directory=str(ANNOTATED_VIDEOS_DIR)), name="annotated_videos")
+app.mount("/static/uploaded_videos", StaticFiles(directory=str(UPLOADED_VIDEOS_DIR)), name="uploaded_videos")
 
 app.include_router(router)
 
